@@ -12,7 +12,7 @@ public class SentinelApp {
         // By default, Ollama runs locally on port 11434
         ChatLanguageModel model = OllamaChatModel.builder()
                 .baseUrl("http://localhost:11434")
-                .modelName("qwen2.5:7b") // Ensure this matches the exact name from 'ollama list'
+                .modelName("llama3.2:3b") // Ensure this matches the exact name from 'ollama list'
                 .temperature(0.0)    // 0.0 forces deterministic, precise security analysis
                 .build();
 
