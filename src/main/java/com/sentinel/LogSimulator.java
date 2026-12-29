@@ -12,25 +12,20 @@ public class LogSimulator {
     private static final String ATTACKER_IP = "192.168.1.50";
 
     public static void main(String[] args) throws InterruptedException {
+        SentinelConfig config = SentinelConfig.load();
+        System.out.printf("Starting Local AI Engine (%s / %s at %s)...%n",
+                config.getProvider(), config.getModelName(), config.getBaseUrl());
 
-        System.out.println("Starting Local AI Engine (Qwen 2.5)...");
-        // 1. Initialize the Local AI Model
-        // 1. Initialize the Local AI Model using the universal OpenAI protocol
-        ChatLanguageModel model = dev.langchain4j.model.openai.OpenAiChatModel.builder()
-                .baseUrl("http://localhost:11434/v1") // Notice the added /v1 for API compatibility
-                .modelName("qwen2.5:7b")
-                .apiKey("ollama") // Ollama doesn't need a real key, but the API requires this field
-                .temperature(0.0)
-                .build();
+        ChatLanguageModel model = config.createChatModel();
+        SystemDefenseTools defenseTools = new SystemDefenseTools();
 
-        // 2. Build the Agent, equipping it with memory and our Java Tool
         SecurityAgent agent = AiServices.builder(SecurityAgent.class)
                 .chatLanguageModel(model)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(10))
-                .tools(new SystemDefenseTools())
+                .tools(defenseTools)
                 .build();
 
-        LogProcessor processor = new LogProcessor();
+        LogProcessor processor = new LogProcessor(config.getMaxFailedAttempts(), config.getTimeWindowMs());
         Random random = new Random();
 
         System.out.println("--- INITIATING SENTINEL LOG STREAM ---");
@@ -50,7 +45,16 @@ public class LogSimulator {
             } else {
                 ip = IPS[random.nextInt(IPS.length)];
                 isSuccess = random.nextInt(10) != 0;
-                if (!isSuccess) action = "Failed password for user";
+                if (!isSuccess) {
+                    action = "Failed password for user";
+                }
+            }
+
+            if (defenseTools.isBlocked(ip)) {
+                System.out.printf("[%d] IP: %s | Action: DROPPED (blocked by SentinelAI)%n",
+                        System.currentTimeMillis(), ip);
+                Thread.sleep(300);
+                continue;
             }
 
             String logLine = String.format("[%d] IP: %s | Action: %s", System.currentTimeMillis(), ip, action);
@@ -60,15 +64,17 @@ public class LogSimulator {
 
             if (anomalyDetected) {
                 System.out.println("\n>>> [SYSTEM PAUSED] Anomaly threshold breached!");
-                System.out.println(">>> Alerting Qwen 2.5 Agent. Waiting for autonomous decision...\n");
+                System.out.printf(">>> Alerting %s Agent. Waiting for autonomous decision...%n%n", config.getModelName());
 
-                // 3. Hand the threat over to the AI Agent
-                String threatAlert = "Critical Alert: 5 failed root logins detected from IP " + ip + " within 10 seconds. Neutralize this threat immediately.";
+                long windowSeconds = Math.max(1, processor.getTimeWindowMs() / 1000);
+                String threatAlert = String.format(
+                        "Critical Alert: %d failed login events (%s) detected from IP %s within %d seconds. Neutralize this threat immediately.",
+                        processor.getMaxFailedAttempts(), action, ip, windowSeconds
+                );
 
-                // The AI reads the alert, decides to call the Tool, and generates a report
                 String finalAuditReport = agent.handleThreat(threatAlert);
 
-                System.out.println("\n📝 [FINAL AI AUDIT REPORT]: " + finalAuditReport);
+                System.out.println("\n[FINAL AI AUDIT REPORT]: " + finalAuditReport);
                 break;
             }
 

@@ -1,29 +1,22 @@
 package com.sentinel;
 
 import dev.langchain4j.model.chat.ChatLanguageModel;
-import dev.langchain4j.model.ollama.OllamaChatModel;
 
 public class SentinelApp {
 
     public static void main(String[] args) {
+        SentinelConfig config = SentinelConfig.load();
         System.out.println("Initializing SentinelAI Autonomous System...");
 
-        // 1. Point LangChain4j to your local Ollama instance
-        // By default, Ollama runs locally on port 11434
-        ChatLanguageModel model = OllamaChatModel.builder()
-                .baseUrl("http://localhost:11434")
-                .modelName("llama3.2:3b") // Ensure this matches the exact name from 'ollama list'
-                .temperature(0.0)    // 0.0 forces deterministic, precise security analysis
-                .build();
+        ChatLanguageModel model = config.createChatModel();
 
-        System.out.println("Connecting to local Qwen 2.5 model... Sending diagnostic prompt.");
+        System.out.printf("Connecting to %s model '%s' at %s... Sending diagnostic prompt.%n",
+                config.getProvider(), config.getModelName(), config.getBaseUrl());
 
-        // 2. Draft a technical diagnostic question to test the connection
         String diagnosticPrompt = "You are the core logic engine for SentinelAI, an autonomous agent. " +
                 "Confirm your status and provide a 1-sentence description of your threat mitigation goal.";
 
         try {
-            // 3. Send the prompt and capture the response
             String response = model.generate(diagnosticPrompt);
 
             System.out.println("\n================ MODEL RESPONSE ================");
@@ -32,8 +25,8 @@ public class SentinelApp {
             System.out.println("Connection verification successful. System is online.");
 
         } catch (Exception e) {
-            System.err.println("\n[ERROR] Could not connect to Ollama.");
-            System.err.println("Ensure your Ollama app is actively running and 'qwen2.5' is fully pulled.");
+            System.err.printf("%n[ERROR] Could not connect to %s at %s.%n", config.getProvider(), config.getBaseUrl());
+            System.err.printf("Ensure your local LLM runtime is running and model '%s' is available.%n", config.getModelName());
             System.err.println("Details: " + e.getMessage());
         }
     }
