@@ -6,7 +6,11 @@ import dev.langchain4j.model.openai.OpenAiChatModel;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Shared configuration loader for both Spring Boot and standalone CLI demos.
@@ -21,6 +25,9 @@ public class SentinelConfig {
     private final double temperature;
     private final int maxFailedAttempts;
     private final long timeWindowMs;
+    private final long cooldownMs;
+    private final int maxDistinctUsers;
+    private final Set<String> allowlistedIps;
 
     public SentinelConfig(
             String provider,
@@ -31,6 +38,22 @@ public class SentinelConfig {
             int maxFailedAttempts,
             long timeWindowMs
     ) {
+        this(provider, baseUrl, modelName, apiKey, temperature, maxFailedAttempts, timeWindowMs, 30000L, 3,
+                Set.of("127.0.0.1", "::1"));
+    }
+
+    public SentinelConfig(
+            String provider,
+            String baseUrl,
+            String modelName,
+            String apiKey,
+            double temperature,
+            int maxFailedAttempts,
+            long timeWindowMs,
+            long cooldownMs,
+            int maxDistinctUsers,
+            Set<String> allowlistedIps
+    ) {
         this.provider = provider;
         this.baseUrl = baseUrl;
         this.modelName = modelName;
@@ -38,6 +61,9 @@ public class SentinelConfig {
         this.temperature = temperature;
         this.maxFailedAttempts = maxFailedAttempts;
         this.timeWindowMs = timeWindowMs;
+        this.cooldownMs = cooldownMs;
+        this.maxDistinctUsers = maxDistinctUsers;
+        this.allowlistedIps = Set.copyOf(allowlistedIps);
     }
 
     public static SentinelConfig load() {
@@ -63,8 +89,19 @@ public class SentinelConfig {
         long timeWindowMs = Long.parseLong(
                 resolve(props, "sentinel.threshold.time-window-ms", "SENTINEL_THRESHOLD_TIME_WINDOW_MS", "10000")
         );
+        long cooldownMs = Long.parseLong(
+                resolve(props, "sentinel.threshold.cooldown-ms", "SENTINEL_THRESHOLD_COOLDOWN_MS", "30000")
+        );
+        int maxDistinctUsers = Integer.parseInt(
+                resolve(props, "sentinel.threshold.distinct-users", "SENTINEL_THRESHOLD_DISTINCT_USERS", "3")
+        );
+        String allowlistRaw = resolve(props, "sentinel.security.allowlist", "SENTINEL_SECURITY_ALLOWLIST", "127.0.0.1,::1");
+        Set<String> allowlist = parseAllowlist(allowlistRaw);
 
-        return new SentinelConfig(provider, baseUrl, modelName, apiKey, temperature, maxFailedAttempts, timeWindowMs);
+        return new SentinelConfig(
+                provider, baseUrl, modelName, apiKey, temperature,
+                maxFailedAttempts, timeWindowMs, cooldownMs, maxDistinctUsers, allowlist
+        );
     }
 
     public ChatLanguageModel createChatModel() {
@@ -88,6 +125,13 @@ public class SentinelConfig {
                     "Unsupported sentinel.model.provider '" + provider + "'. Expected 'ollama' or 'openai'."
             );
         };
+    }
+
+    private static Set<String> parseAllowlist(String raw) {
+        return Arrays.stream(raw.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty() && IpValidator.isValid(s))
+                .collect(Collectors.toCollection(LinkedHashSet::new));
     }
 
     private static String resolve(Properties props, String propKey, String envKey, String defaultValue) {
@@ -136,5 +180,17 @@ public class SentinelConfig {
 
     public long getTimeWindowMs() {
         return timeWindowMs;
+    }
+
+    public long getCooldownMs() {
+        return cooldownMs;
+    }
+
+    public int getMaxDistinctUsers() {
+        return maxDistinctUsers;
+    }
+
+    public Set<String> getAllowlistedIps() {
+        return allowlistedIps;
     }
 }

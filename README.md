@@ -11,10 +11,11 @@ SentinelAI is a Java-based final-year project that simulates server logs, detect
 All source files live under `src/main/java/com/sentinel`:
 
 - `SentinelConfig` — Shared configuration loader reading `application.properties` (with environment variable and `-D` system property overrides) and creating the configured LangChain4j `ChatLanguageModel`.
-- `LogSimulator` — Generates a stream of log lines, enforces the in-memory blocklist, and triggers the AI with a dynamic alert when thresholds are breached.
-- `LogProcessor` — Sliding-window failed-login detector with configurable attempt threshold and time window.
-- `SecurityAgent` — LLM-facing interface annotated with system messages (`analyzeLog`, `handleThreat`).
-- `SystemDefenseTools` — Consolidated `@Tool` class backed by a thread-safe in-memory blocklist (prints mock `iptables` commands; does not modify real firewall rules).
+- `LogSimulator` — Generates brute-force and credential-stuffing traffic, drops packets from blocked IPs, invokes triage, and prints the tool audit trail.
+- `LogProcessor` — Injectable-`Clock` sliding-window detector for brute-force and credential-stuffing anomalies, with cooldown deduplication and stale-entry eviction, returning structured `AlertEvent` records.
+- `SecurityAgent` — LLM-facing interface with prompt-injection-aware system prompts (`analyzeLog`, `handleThreat`, and read-only `askAnalyst`).
+- `IncidentTriageService` — Orchestrates `SecurityAgent` triage and analyst Q&A with error handling and a deterministic rule-based fallback returning structured `IncidentReport` records.
+- `SystemDefenseTools` — Consolidated `@Tool` class (`blockIpAddress`, `unblockIpAddress`, `isIpAllowlisted`, `getRecentLogsForIp`, `getBlockedIpsSummary`) with strict literal IP validation (`IpValidator`), allowlist protection, dry-run execution, and immutable `ToolAuditEntry` logging.
 - `SentinelApp`, `HelloWorldAI`, `SentinelAgentTest` — Standalone demos and connectivity tests.
 - `FinalYearProjectApplication` — Spring Boot entry point.
 
@@ -37,6 +38,9 @@ Settings live in `src/main/resources/application.properties` and can be overridd
 | `sentinel.model.temperature` | `SENTINEL_MODEL_TEMPERATURE` | `0.0` |
 | `sentinel.threshold.failed-attempts` | `SENTINEL_THRESHOLD_FAILED_ATTEMPTS` | `5` |
 | `sentinel.threshold.time-window-ms` | `SENTINEL_THRESHOLD_TIME_WINDOW_MS` | `10000` |
+| `sentinel.threshold.cooldown-ms` | `SENTINEL_THRESHOLD_COOLDOWN_MS` | `30000` |
+| `sentinel.threshold.distinct-users` | `SENTINEL_THRESHOLD_DISTINCT_USERS` | `3` |
+| `sentinel.security.allowlist` | `SENTINEL_SECURITY_ALLOWLIST` | `127.0.0.1,::1` |
 
 ## Build
 

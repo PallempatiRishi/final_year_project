@@ -4,12 +4,16 @@ import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.service.AiServices;
 
+import java.time.Clock;
+import java.util.Optional;
 import java.util.Random;
 
 public class LogSimulator {
 
-    private static final String[] IPS = {"203.0.113.45", "198.51.100.12", "192.0.2.88"};
-    private static final String ATTACKER_IP = "192.168.1.50";
+    private static final String[] NORMAL_IPS = {"203.0.113.45", "198.51.100.12", "192.0.2.88"};
+    private static final String BRUTE_FORCE_IP = "192.168.1.50";
+    private static final String STUFFING_IP = "198.51.100.200";
+    private static final String[] STUFFED_USERS = {"alice", "bob", "charlie", "david"};
 
     public static void main(String[] args) throws InterruptedException {
         SentinelConfig config = SentinelConfig.load();
@@ -17,7 +21,7 @@ public class LogSimulator {
                 config.getProvider(), config.getModelName(), config.getBaseUrl());
 
         ChatLanguageModel model = config.createChatModel();
-        SystemDefenseTools defenseTools = new SystemDefenseTools();
+        SystemDefenseTools defenseTools = new SystemDefenseTools(config.getAllowlistedIps(), Clock.systemUTC());
 
         SecurityAgent agent = AiServices.builder(SecurityAgent.class)
                 .chatLanguageModel(model)
@@ -25,61 +29,78 @@ public class LogSimulator {
                 .tools(defenseTools)
                 .build();
 
-        LogProcessor processor = new LogProcessor(config.getMaxFailedAttempts(), config.getTimeWindowMs());
+        IncidentTriageService triageService = new IncidentTriageService(agent, defenseTools);
+        LogProcessor processor = new LogProcessor(
+                config.getMaxFailedAttempts(),
+                config.getTimeWindowMs(),
+                config.getCooldownMs(),
+                config.getMaxDistinctUsers(),
+                Clock.systemUTC()
+        );
         Random random = new Random();
 
         System.out.println("--- INITIATING SENTINEL LOG STREAM ---");
+        System.out.println("Allowlisted IPs: " + defenseTools.getAllowlistedIps());
 
-        int attackCounter = 0;
+        int bruteForceCounter = 0;
+        int stuffingCounter = 0;
 
         for (int i = 1; i <= 40; i++) {
             String ip;
-            boolean isSuccess = true;
-            String action = "Successful Login";
+            String username;
+            boolean isSuccess;
+            String action;
 
-            if (i >= 15 && attackCounter < 6) {
-                ip = ATTACKER_IP;
+            if (i >= 10 && bruteForceCounter < 8) {
+                ip = BRUTE_FORCE_IP;
+                username = "root";
                 isSuccess = false;
-                action = "Failed password for root";
-                attackCounter++;
+                action = "Failed password for " + username;
+                bruteForceCounter++;
+            } else if (i >= 24 && stuffingCounter < 4) {
+                ip = STUFFING_IP;
+                username = STUFFED_USERS[stuffingCounter % STUFFED_USERS.length];
+                isSuccess = false;
+                action = "Failed password for " + username;
+                stuffingCounter++;
             } else {
-                ip = IPS[random.nextInt(IPS.length)];
+                ip = NORMAL_IPS[random.nextInt(NORMAL_IPS.length)];
+                username = "user";
                 isSuccess = random.nextInt(10) != 0;
-                if (!isSuccess) {
-                    action = "Failed password for user";
-                }
+                action = isSuccess ? "Successful login for " + username : "Failed password for " + username;
             }
 
             if (defenseTools.isBlocked(ip)) {
-                System.out.printf("[%d] IP: %s | Action: DROPPED (blocked by SentinelAI)%n",
+                String droppedLine = String.format("[%d] IP: %s | Action: DROPPED (blocked by SentinelAI)",
                         System.currentTimeMillis(), ip);
-                Thread.sleep(300);
+                System.out.println(droppedLine);
+                defenseTools.recordLogEvent(ip, droppedLine);
+                Thread.sleep(200);
                 continue;
             }
 
-            String logLine = String.format("[%d] IP: %s | Action: %s", System.currentTimeMillis(), ip, action);
+            String logLine = String.format("[%d] IP: %s | User: %s | Action: %s",
+                    System.currentTimeMillis(), ip, username, action);
             System.out.println(logLine);
+            defenseTools.recordLogEvent(ip, logLine);
 
-            boolean anomalyDetected = processor.processLog(ip, isSuccess);
-
-            if (anomalyDetected) {
-                System.out.println("\n>>> [SYSTEM PAUSED] Anomaly threshold breached!");
-                System.out.printf(">>> Alerting %s Agent. Waiting for autonomous decision...%n%n", config.getModelName());
-
-                long windowSeconds = Math.max(1, processor.getTimeWindowMs() / 1000);
-                String threatAlert = String.format(
-                        "Critical Alert: %d failed login events (%s) detected from IP %s within %d seconds. Neutralize this threat immediately.",
-                        processor.getMaxFailedAttempts(), action, ip, windowSeconds
-                );
-
-                String finalAuditReport = agent.handleThreat(threatAlert);
-
-                System.out.println("\n[FINAL AI AUDIT REPORT]: " + finalAuditReport);
-                break;
+            Optional<AlertEvent> maybeAlert = processor.analyzeEvent(ip, username, isSuccess);
+            if (maybeAlert.isPresent()) {
+                AlertEvent alert = maybeAlert.get();
+                System.out.println("\n>>> Anomaly threshold breached! Running triage...\n");
+                IncidentReport report = triageService.triage(alert);
+                System.out.println("\n" + report.formatForConsole() + "\n");
             }
 
-            Thread.sleep(300);
+            Thread.sleep(200);
         }
-        System.out.println("--- SIMULATION HALTED ---");
+
+        System.out.println("--- SIMULATION COMPLETE ---");
+        System.out.println("Blocked IPs: " + defenseTools.getBlockedIps());
+        System.out.println("Audit Trail Entries: " + defenseTools.getAuditLog().size());
+        for (ToolAuditEntry entry : defenseTools.getAuditLog()) {
+            System.out.printf("  [%s] %s(%s) -> %s%n",
+                    entry.timestamp(), entry.toolName(), entry.targetIp(), entry.outcome());
+        }
     }
 }
