@@ -4,76 +4,103 @@ import dev.langchain4j.memory.chat.MessageWindowChatMemory;
 import dev.langchain4j.model.chat.ChatLanguageModel;
 import dev.langchain4j.service.AiServices;
 
+import java.time.Clock;
+import java.util.Optional;
 import java.util.Random;
 
 public class LogSimulator {
 
-    private static final String[] IPS = {"203.0.113.45", "198.51.100.12", "192.0.2.88"};
-    private static final String ATTACKER_IP = "192.168.1.50";
+    private static final String[] NORMAL_IPS = {"203.0.113.45", "198.51.100.12", "192.0.2.88"};
+    private static final String BRUTE_FORCE_IP = "192.168.1.50";
+    private static final String STUFFING_IP = "198.51.100.200";
+    private static final String[] STUFFED_USERS = {"alice", "bob", "charlie", "david"};
 
     public static void main(String[] args) throws InterruptedException {
+        SentinelConfig config = SentinelConfig.load();
+        System.out.printf("Starting Local AI Engine (%s / %s at %s)...%n",
+                config.getProvider(), config.getModelName(), config.getBaseUrl());
 
-        System.out.println("Starting Local AI Engine (Qwen 2.5)...");
-        // 1. Initialize the Local AI Model
-        // 1. Initialize the Local AI Model using the universal OpenAI protocol
-        ChatLanguageModel model = dev.langchain4j.model.openai.OpenAiChatModel.builder()
-                .baseUrl("http://localhost:11434/v1") // Notice the added /v1 for API compatibility
-                .modelName("qwen2.5:7b")
-                .apiKey("ollama") // Ollama doesn't need a real key, but the API requires this field
-                .temperature(0.0)
-                .build();
+        ChatLanguageModel model = config.createChatModel();
+        SystemDefenseTools defenseTools = new SystemDefenseTools(config.getAllowlistedIps(), Clock.systemUTC());
 
-        // 2. Build the Agent, equipping it with memory and our Java Tool
         SecurityAgent agent = AiServices.builder(SecurityAgent.class)
                 .chatLanguageModel(model)
                 .chatMemory(MessageWindowChatMemory.withMaxMessages(10))
-                .tools(new SystemDefenseTools())
+                .tools(defenseTools)
                 .build();
 
-        LogProcessor processor = new LogProcessor();
+        IncidentTriageService triageService = new IncidentTriageService(agent, defenseTools);
+        LogProcessor processor = new LogProcessor(
+                config.getMaxFailedAttempts(),
+                config.getTimeWindowMs(),
+                config.getCooldownMs(),
+                config.getMaxDistinctUsers(),
+                Clock.systemUTC()
+        );
         Random random = new Random();
 
         System.out.println("--- INITIATING SENTINEL LOG STREAM ---");
+        System.out.println("Allowlisted IPs: " + defenseTools.getAllowlistedIps());
 
-        int attackCounter = 0;
+        int bruteForceCounter = 0;
+        int stuffingCounter = 0;
 
         for (int i = 1; i <= 40; i++) {
             String ip;
-            boolean isSuccess = true;
-            String action = "Successful Login";
+            String username;
+            boolean isSuccess;
+            String action;
 
-            if (i >= 15 && attackCounter < 6) {
-                ip = ATTACKER_IP;
+            if (i >= 10 && bruteForceCounter < 8) {
+                ip = BRUTE_FORCE_IP;
+                username = "root";
                 isSuccess = false;
-                action = "Failed password for root";
-                attackCounter++;
+                action = "Failed password for " + username;
+                bruteForceCounter++;
+            } else if (i >= 24 && stuffingCounter < 4) {
+                ip = STUFFING_IP;
+                username = STUFFED_USERS[stuffingCounter % STUFFED_USERS.length];
+                isSuccess = false;
+                action = "Failed password for " + username;
+                stuffingCounter++;
             } else {
-                ip = IPS[random.nextInt(IPS.length)];
+                ip = NORMAL_IPS[random.nextInt(NORMAL_IPS.length)];
+                username = "user";
                 isSuccess = random.nextInt(10) != 0;
-                if (!isSuccess) action = "Failed password for user";
+                action = isSuccess ? "Successful login for " + username : "Failed password for " + username;
             }
 
-            String logLine = String.format("[%d] IP: %s | Action: %s", System.currentTimeMillis(), ip, action);
+            if (defenseTools.isBlocked(ip)) {
+                String droppedLine = String.format("[%d] IP: %s | Action: DROPPED (blocked by SentinelAI)",
+                        System.currentTimeMillis(), ip);
+                System.out.println(droppedLine);
+                defenseTools.recordLogEvent(ip, droppedLine);
+                Thread.sleep(200);
+                continue;
+            }
+
+            String logLine = String.format("[%d] IP: %s | User: %s | Action: %s",
+                    System.currentTimeMillis(), ip, username, action);
             System.out.println(logLine);
+            defenseTools.recordLogEvent(ip, logLine);
 
-            boolean anomalyDetected = processor.processLog(ip, isSuccess);
-
-            if (anomalyDetected) {
-                System.out.println("\n>>> [SYSTEM PAUSED] Anomaly threshold breached!");
-                System.out.println(">>> Alerting Qwen 2.5 Agent. Waiting for autonomous decision...\n");
-
-                // 3. Hand the threat over to the AI Agent
-                String threatAlert = "Critical Alert: 5 failed root logins detected from IP " + ip + " within 10 seconds. Neutralize this threat immediately.";
-
-                // The AI reads the alert, decides to call the Tool, and generates a report
-                String finalAuditReport = agent.handleThreat(threatAlert);
-
-                System.out.println("\n📝 [FINAL AI AUDIT REPORT]: " + finalAuditReport);
-                break;
+            Optional<AlertEvent> maybeAlert = processor.analyzeEvent(ip, username, isSuccess);
+            if (maybeAlert.isPresent()) {
+                AlertEvent alert = maybeAlert.get();
+                System.out.println("\n>>> Anomaly threshold breached! Running triage...\n");
+                IncidentReport report = triageService.triage(alert);
+                System.out.println("\n" + report.formatForConsole() + "\n");
             }
 
-            Thread.sleep(300);
+            Thread.sleep(200);
         }
-        System.out.println("--- SIMULATION HALTED ---");
+
+        System.out.println("--- SIMULATION COMPLETE ---");
+        System.out.println("Blocked IPs: " + defenseTools.getBlockedIps());
+        System.out.println("Audit Trail Entries: " + defenseTools.getAuditLog().size());
+        for (ToolAuditEntry entry : defenseTools.getAuditLog()) {
+            System.out.printf("  [%s] %s(%s) -> %s%n",
+                    entry.timestamp(), entry.toolName(), entry.targetIp(), entry.outcome());
+        }
     }
 }

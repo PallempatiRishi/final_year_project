@@ -8,68 +8,83 @@ SentinelAI is a Java-based final-year project that simulates server logs, detect
 
 ## Key Components
 
-- `LogSimulator` — Generates a stream of log lines and triggers the AI when thresholds are breached.
-- `LogProcessor` — Sliding-window failed-login detector (threshold: 5 failures in 10 seconds).
-- `SecurityAgent` — LLM-facing interface annotated with system messages (`analyzeLog`, `handleThreat`).
-- `SystemDefenseTools` — Example tool the AI can call to "block" IPs (prints the firewall command).
-- `SentinelApp`, `HelloWorldAI`, `SentinelAgentTest` — small demos and connectivity tests.
-- Spring Boot entry: `FinalYearProjectApplication` (basic Spring app scaffolding).
+All source files live under `src/main/java/com/sentinel`:
 
-Files live under `src/main/java/com/sentinel` and `src/main/java/org/example/final_year_project`.
+- `SentinelConfig` — Shared configuration loader reading `application.properties` (with environment variable and `-D` system property overrides) and creating the configured LangChain4j `ChatLanguageModel`.
+- `LogSimulator` — Generates brute-force and credential-stuffing traffic, drops packets from blocked IPs, invokes triage, and prints the tool audit trail.
+- `LogProcessor` — Injectable-`Clock` sliding-window detector for brute-force and credential-stuffing anomalies, with cooldown deduplication and stale-entry eviction, returning structured `AlertEvent` records.
+- `SecurityAgent` — LLM-facing interface with prompt-injection-aware system prompts (`analyzeLog`, `handleThreat`, and read-only `askAnalyst`).
+- `IncidentTriageService` — Orchestrates `SecurityAgent` triage and analyst Q&A with error handling and a deterministic rule-based fallback returning structured `IncidentReport` records.
+- `SystemDefenseTools` — Consolidated `@Tool` class (`blockIpAddress`, `unblockIpAddress`, `isIpAllowlisted`, `getRecentLogsForIp`, `getBlockedIpsSummary`) with strict literal IP validation (`IpValidator`), allowlist protection, dry-run execution, and immutable `ToolAuditEntry` logging.
+- `SentinelApp`, `HelloWorldAI`, `SentinelAgentTest` — Standalone demos and connectivity tests.
+- `FinalYearProjectApplication` — Spring Boot entry point.
 
 ## Requirements
 
 - Java 21
-- Maven
-- A local LLM runtime compatible with the Ollama/OpenAI-like HTTP API (examples: Ollama, a local `qwen` or `llama` instance). The project expects endpoints around `http://localhost:11434` or `http://localhost:11434/v1` and specific model names such as `llama3.2:3b` or `qwen2.5:7b`.
+- Maven (or use the included `./mvnw` wrapper)
+- A local LLM runtime compatible with Ollama or an OpenAI-compatible HTTP API (e.g., Ollama running `llama3.2:3b` or `qwen2.5:7b`).
+
+## Configuration
+
+Settings live in `src/main/resources/application.properties` and can be overridden with environment variables or `-D` JVM properties:
+
+| Property | Env Variable | Default |
+|---|---|---|
+| `sentinel.model.provider` | `SENTINEL_MODEL_PROVIDER` | `ollama` (`ollama` or `openai`) |
+| `sentinel.model.base-url` | `SENTINEL_MODEL_BASE_URL` | `http://localhost:11434` |
+| `sentinel.model.name` | `SENTINEL_MODEL_NAME` | `llama3.2:3b` |
+| `sentinel.model.api-key` | `SENTINEL_MODEL_API_KEY` | `ollama` |
+| `sentinel.model.temperature` | `SENTINEL_MODEL_TEMPERATURE` | `0.0` |
+| `sentinel.threshold.failed-attempts` | `SENTINEL_THRESHOLD_FAILED_ATTEMPTS` | `5` |
+| `sentinel.threshold.time-window-ms` | `SENTINEL_THRESHOLD_TIME_WINDOW_MS` | `10000` |
+| `sentinel.threshold.cooldown-ms` | `SENTINEL_THRESHOLD_COOLDOWN_MS` | `30000` |
+| `sentinel.threshold.distinct-users` | `SENTINEL_THRESHOLD_DISTINCT_USERS` | `3` |
+| `sentinel.security.allowlist` | `SENTINEL_SECURITY_ALLOWLIST` | `127.0.0.1,::1` |
 
 ## Build
 
 From the project root:
 
 ```bash
-mvn -DskipTests package
+./mvnw -DskipTests package
 ```
 
 ## Run
 
-Notes: the code uses local model endpoints. Ensure your chosen local model is running and the configured `baseUrl`/`modelName` values in the source match.
+Ensure your local model is running and matches the settings in `application.properties` (or pass overrides via env vars / `-D` flags).
 
-- Run the log simulation (invokes the AI when anomaly detected):
+- Run the log simulation (default `exec:java` main class):
 
 ```bash
-# from project root
-java -cp target/classes com.sentinel.LogSimulator
+./mvnw exec:java
 ```
 
-- Test AI connectivity (simple demo):
+- Run a specific demo class (e.g., `SentinelApp`, `SentinelAgentTest`, `HelloWorldAI`):
 
 ```bash
-java -cp target/classes com.sentinel.SentinelApp
+./mvnw exec:java -Dexec.mainClass=com.sentinel.SentinelApp
 ```
 
-- Run the Spring Boot application (if desired):
+- Override the model/provider at runtime (example: Ollama OpenAI-compatible endpoint with `qwen2.5:7b`):
 
 ```bash
-mvn spring-boot:run
+SENTINEL_MODEL_PROVIDER=openai SENTINEL_MODEL_NAME=qwen2.5:7b ./mvnw exec:java
+```
+
+- Run the Spring Boot application:
+
+```bash
+./mvnw spring-boot:run
 ```
 
 - Run tests:
 
 ```bash
-mvn test
+./mvnw test
 ```
-
-## Configuration
-
-Currently the model base URL, model name, and thresholds are hardcoded in the demo classes. Recommended improvements:
-
-- Externalize LLM settings and thresholds to `application.properties` or environment variables.
-- Add properties such as `sentinel.model.baseUrl`, `sentinel.model.name`, `sentinel.threshold.failedAttempts`, `sentinel.threshold.timeWindowMs`.
 
 ## Safety & Notes
 
-- `SystemDefenseTools.blockIpAddress` prints a mock `iptables` command — it does not execute firewall rules. This is intentional for safety. Do NOT run or implement real firewall-modifying commands without proper safeguards, testing, and elevated privileges.
+- `SystemDefenseTools.blockIpAddress` only updates an in-memory blocklist and prints a mock `iptables` command — it does not execute firewall rules. This is intentional for safety. Do NOT implement real firewall-modifying commands without proper safeguards, input validation, testing, and elevated privileges.
 - Running untrusted models or tooling that can execute system commands must be sandboxed and audited.
-
-
