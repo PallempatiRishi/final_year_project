@@ -16,6 +16,7 @@ All source files live under `src/main/java/com/sentinel`:
 - `SecurityAgent` — LLM-facing interface with prompt-injection-aware system prompts (`analyzeLog`, `handleThreat`, and read-only `askAnalyst`).
 - `IncidentTriageService` — Orchestrates `SecurityAgent` triage and analyst Q&A with error handling and a deterministic rule-based fallback returning structured `IncidentReport` records.
 - `SystemDefenseTools` — Consolidated `@Tool` class (`blockIpAddress`, `unblockIpAddress`, `isIpAllowlisted`, `getRecentLogsForIp`, `getBlockedIpsSummary`) with strict literal IP validation (`IpValidator`), allowlist protection, dry-run execution, and immutable `ToolAuditEntry` logging.
+- `SentinelBeansConfig`, `SentinelRuntimeService`, `SentinelController` — Spring Boot web layer exposing REST endpoints (`/api/status`, `/api/logs`, `/api/incidents`, `/api/blocks`, `/api/audit`, `/api/chat`, `/api/simulate/*`) and a real-time SSE stream (`/api/stream`), paired with the live dashboard under `src/main/resources/static`.
 - `SentinelApp`, `HelloWorldAI`, `SentinelAgentTest` — Standalone demos and connectivity tests.
 - `FinalYearProjectApplication` — Spring Boot entry point.
 
@@ -72,11 +73,30 @@ Ensure your local model is running and matches the settings in `application.prop
 SENTINEL_MODEL_PROVIDER=openai SENTINEL_MODEL_NAME=qwen2.5:7b ./mvnw exec:java
 ```
 
-- Run the Spring Boot application:
+- Run the Spring Boot web application & live dashboard:
 
 ```bash
 ./mvnw spring-boot:run
 ```
+
+Then open `http://localhost:8080` in your browser. Even without a local LLM running, the dashboard and API remain fully usable via the deterministic rule-based fallback.
+
+### REST API & Live Stream
+
+| Method & Path | Description |
+|---|---|
+| `GET /api/status` | Active model config, counters, and simulation state |
+| `GET /api/logs?limit=100` | Recent processed log entries |
+| `POST /api/logs` | Ingest a login event (`ipAddress`, `username`, `success`, `action`) |
+| `GET /api/incidents` | Generated `IncidentReport` list (newest first) |
+| `GET /api/blocks` | Current dry-run blocklist and protected allowlist |
+| `POST /api/blocks/{ip}` | Manually block an IP (enforces validation & allowlist) |
+| `DELETE /api/blocks/{ip}` | Remove an IP from the blocklist |
+| `GET /api/audit` | Immutable tool call audit trail |
+| `POST /api/chat` | Read-only analyst Q&A (`askAnalyst`) |
+| `POST /api/simulate/start?scenario=mixed` | Start traffic (`mixed`, `brute_force`, `credential_stuffing`, `allowlist_probe`) |
+| `POST /api/simulate/stop` | Stop running simulation |
+| `GET /api/stream` | Server-Sent Events (SSE) stream for real-time updates |
 
 - Run tests:
 
